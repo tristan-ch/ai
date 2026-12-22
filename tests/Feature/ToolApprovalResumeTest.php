@@ -2,9 +2,11 @@
 
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Laravel\Ai\Approvals\Decisions;
 use Laravel\Ai\Enums\MessageStatus;
+use Laravel\Ai\Events\ToolInvoked;
 use Laravel\Ai\Exceptions\ApprovalMismatchException;
 use Laravel\Ai\Exceptions\RateLimitedException;
 use Laravel\Ai\Messages\ToolResultMessage;
@@ -961,6 +963,38 @@ test('a resume that fails after the tool runs does not re-execute the tool on re
     )->toThrow(ApprovalMismatchException::class);
 
     expect(ApprovableNumberGenerator::$invocations)->toBe(1);
+});
+
+test('a listener that throws once the approved tool ran fails the resume without re-executing the tool on retry', function () {
+    Config::set('ai.conversations.generate_title', false);
+
+    ApprovableNumberGenerator::$invocations = 0;
+
+    Event::listen(ToolInvoked::class, fn () => throw new RuntimeException('Listener failed.'));
+
+    Http::fake([
+        'api.anthropic.com/*' => Http::response([
+            'id' => 'msg_tool_1',
+            'type' => 'message',
+            'role' => 'assistant',
+            'model' => 'claude-sonnet-4-6',
+            'content' => [['type' => 'tool_use', 'id' => 'toolu_1', 'name' => 'ApprovableNumberGenerator', 'input' => (object) []]],
+            'stop_reason' => 'tool_use',
+            'usage' => ['input_tokens' => 10, 'output_tokens' => 5],
+        ]),
+    ]);
+
+    $user = (object) ['id' => 1];
+
+    $paused = (new RememberingApprovableAgent)->forUser($user)->prompt('Generate a number', provider: 'anthropic');
+
+    $resume = fn () => (new RememberingApprovableAgent)
+        ->continue($paused->conversationId, $user)
+        ->prompt(Decisions::from(['toolu_1' => true]), provider: 'anthropic');
+
+    expect($resume)->toThrow(RuntimeException::class, 'Listener failed.')
+        ->and($resume)->toThrow(ApprovalMismatchException::class)
+        ->and(ApprovableNumberGenerator::$invocations)->toBe(1);
 });
 
 test('a resume folds its result and reply into the paused row instead of writing a newer one', function () {

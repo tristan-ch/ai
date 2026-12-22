@@ -1018,25 +1018,10 @@ class TextGenerationLoop
                 throw new NoSuchToolException($toolCall->name);
             }
 
-            $arguments = $validatedArguments[$toolCall->id] ?? $this->argumentsForDecision($decision, $toolCall, $tool);
-            $failed = false;
+            $approvedCall = clone $toolCall;
+            $approvedCall->arguments = $validatedArguments[$toolCall->id] ?? $this->argumentsForDecision($decision, $toolCall, $tool);
 
-            try {
-                $result = $this->invokeTool($tool, $arguments, $toolCall->id, $context);
-            } catch (Throwable $exception) {
-                $failed = true;
-                $result = new Response('The tool call failed: '.$exception->getMessage());
-            }
-
-            $toolResults[] = new ToolResult(
-                $toolCall->id,
-                $toolCall->name,
-                $arguments,
-                (string) $result,
-                $toolCall->resultId,
-                failed: $failed,
-                data: $result->data,
-            );
+            $toolResults[] = $this->executedToolResult($approvedCall, $tool, $context);
         }
 
         return [$toolResults, ! $hasBareRejection];
